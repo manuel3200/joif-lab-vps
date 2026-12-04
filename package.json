@@ -1,0 +1,16 @@
+{
+  "name": "joif-lab-vps",
+  "version": "1.0.0",
+  "description": "JOIF-lab VPS sing-box v1.14.7 laboratory stack compatible with joif-script",
+  "scripts": {
+    "test": "node --test tests/vps-lab.test.js"
+  },
+  "keywords": [
+    "joif",
+    "sing-box",
+    "vpn-lab",
+    "bbr"
+  ],
+  "author": "JOIF",
+  "license": "GPL-3.0-or-later"
+}

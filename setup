@@ -1,0 +1,197 @@
+#!/bin/bash
+# =========================================================================
+# JOIF Lab VPS v1.0 — Instalador Autónomo, Seguro e Idempotente
+# sing-box v1.14.7 + Convivencia joif-script + A/B Benchmark
+# =========================================================================
+
+set -u
+
+red='\033[1;31m'
+green='\033[1;32m'
+yellow='\033[1;33m'
+blue='\033[1;34m'
+cyan='\033[1;36m'
+white='\033[1;37m'
+gray='\033[0;90m'
+plain='\033[0m'
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+JOIF_LAB_DIR="${JOIF_LAB_DIR:-/root/joif-lab-vps}"
+GIT_REPO_URL="${GIT_REPO_URL:-https://github.com/manuel3200/joif-lab-vps.git}"
+
+AUTO_YES=0
+REQ_MODE=""
+DO_UNINSTALL=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --yes|-y)
+            AUTO_YES=1
+            ;;
+        --mode)
+            REQ_MODE="${2:-}"
+            shift || true
+            ;;
+        --uninstall)
+            DO_UNINSTALL=1
+            ;;
+        --help|-h)
+            echo "Uso: ./setup [--yes] [--mode direct|coexist] [--uninstall]"
+            exit 0
+            ;;
+        *)
+            echo -e "${red}✖ Argumento desconocido: $1${plain}" >&2
+            exit 1
+            ;;
+    esac
+    shift || true
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo -e "${red}✖ Este instalador debe ejecutarse como root.${plain}"
+    exit 1
+fi
+
+if [ "$DO_UNINSTALL" = "1" ]; then
+    UNINSTALL_BIN="${SCRIPT_DIR}/modules/system/uninstall.sh"
+    [ ! -f "$UNINSTALL_BIN" ] && UNINSTALL_BIN="${JOIF_LAB_DIR}/modules/system/uninstall.sh"
+    if [ -f "$UNINSTALL_BIN" ]; then
+        if [ "$AUTO_YES" = "1" ]; then
+            exec bash "$UNINSTALL_BIN" --yes
+        else
+            exec bash "$UNINSTALL_BIN"
+        fi
+    else
+        echo -e "${red}✖ No se encontró modules/system/uninstall.sh.${plain}" >&2
+        exit 1
+    fi
+fi
+
+if [ -n "$REQ_MODE" ] && [ "$REQ_MODE" != "direct" ] && [ "$REQ_MODE" != "coexist" ]; then
+    echo -e "${red}✖ Modo inválido '${REQ_MODE}'. Usa 'direct' o 'coexist'.${plain}" >&2
+    exit 1
+fi
+
+[ "$AUTO_YES" = "1" ] && export JOIF_LAB_NONINTERACTIVE=1
+
+OS=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d'"' -f2 || echo "Linux")
+CPU=$(lscpu 2>/dev/null | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
+[ -z "$CPU" ] && CPU="$(uname -m)"
+ARCH=$(uname -m)
+IP=$(curl -fsS --connect-timeout 3 --max-time 4 https://api.ipify.org 2>/dev/null \
+    || curl -fsS --connect-timeout 3 --max-time 4 https://ifconfig.me 2>/dev/null \
+    || hostname -I 2>/dev/null | awk '{print $1}' || true)
+IP="${IP:-127.0.0.1}"
+
+[ -t 1 ] && clear 2>/dev/null || true
+echo -e "${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
+echo -e "${cyan}        _  ___ ___ _____   _        _    ____  ${plain}"
+echo -e "${cyan}       | |/ _ \\_ _|  ___| | |      / \\  | __ ) ${plain}"
+echo -e "${cyan}    _  | | | | | || |_    | |     / _ \\ |  _ \\ ${plain}"
+echo -e "${cyan}   | |_| | |_| | ||  _|   | |___ / ___ \\| |_) |${plain}"
+echo -e "${cyan}    \\___/ \\___/___|_|     |_____/_/   \\_\\____/ ${plain}"
+echo -e "${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
+echo -e "  ${gray}Versión:${plain} ${white}JOIF Lab VPS v1.0 (sing-box v1.14.7)${plain}"
+echo -e "  ${gray}Sistema:${plain} ${green}${OS} (${ARCH})${plain}  ${gray}│  IP:${plain} ${yellow}${IP}${plain}"
+echo -e "  ${gray}CPU:    ${plain} ${white}${CPU}${plain}"
+echo -e "${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
+
+if [ "$AUTO_YES" != "1" ] && [ -t 0 ]; then
+    read -r -p "$(echo -e "${yellow}Presiona [Enter] para iniciar la instalación...${plain}")"
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+
+echo -e "\n${blue}[1/5] Verificando e instalando dependencias base...${plain}"
+if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1 || true
+    paquetes=("curl" "tar" "jq" "openssl" "iproute2" "lsof" "python3" "git" "ca-certificates")
+    for pkg in "${paquetes[@]}"; do
+        if dpkg -s "$pkg" >/dev/null 2>&1 || apt-get install -y -qq "$pkg" >/dev/null 2>&1; then
+            echo -e "  ${green}✔${plain} ${pkg}"
+        else
+            echo -e "  ${yellow}⚠${plain} ${pkg} (no disponible, continuando)"
+        fi
+    done
+else
+    echo -e "  ${yellow}⚠ apt-get no detectado; verifica curl, tar, jq, openssl, iproute2 y python3.${plain}"
+fi
+
+echo -e "\n${blue}[2/5] Sincronizando archivos en ${JOIF_LAB_DIR}...${plain}"
+if [ -f "${SCRIPT_DIR}/menu.sh" ] && [ -f "${SCRIPT_DIR}/core/utils.sh" ] && [ -f "${SCRIPT_DIR}/modules/singbox/installer.sh" ]; then
+    if [ "$SCRIPT_DIR" != "$JOIF_LAB_DIR" ]; then
+        mkdir -p "$JOIF_LAB_DIR"
+        cp -a "${SCRIPT_DIR}/." "${JOIF_LAB_DIR}/"
+    fi
+else
+    if [ -d "${JOIF_LAB_DIR}/.git" ]; then
+        cd "$JOIF_LAB_DIR" && git fetch origin main >/dev/null 2>&1 && git reset --hard origin/main >/dev/null 2>&1
+    else
+        rm -rf "$JOIF_LAB_DIR"
+        git clone --depth 1 "$GIT_REPO_URL" "$JOIF_LAB_DIR" >/dev/null 2>&1
+    fi
+fi
+
+if [ ! -f "${JOIF_LAB_DIR}/menu.sh" ] || [ ! -f "${JOIF_LAB_DIR}/core/utils.sh" ]; then
+    echo -e "${red}✖ Error: No se pudo preparar ${JOIF_LAB_DIR}.${plain}" >&2
+    exit 1
+fi
+
+chmod +x "${JOIF_LAB_DIR}/setup" "${JOIF_LAB_DIR}/menu.sh" "${JOIF_LAB_DIR}/update.sh" 2>/dev/null || true
+find "${JOIF_LAB_DIR}/core" "${JOIF_LAB_DIR}/modules" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod +x {} + 2>/dev/null || true
+
+ln -sf "${JOIF_LAB_DIR}/menu.sh" /usr/bin/joif-lab
+ln -sf "${JOIF_LAB_DIR}/menu.sh" /usr/local/bin/joif-lab
+ln -sf "${JOIF_LAB_DIR}/update.sh" /usr/bin/joif-lab-update
+ln -sf "${JOIF_LAB_DIR}/update.sh" /usr/local/bin/joif-lab-update
+ln -sf "${JOIF_LAB_DIR}/modules/system/network_tuning.sh" /usr/bin/joif-lab-bbr
+hash -r 2>/dev/null || true
+echo -e "  ${green}✔${plain} Comandos registrados: ${white}joif-lab${plain}, ${white}joif-lab-update${plain}, ${white}joif-lab-bbr${plain}"
+
+echo -e "\n${blue}[3/5] Instalando sing-box v1.14.7 (SHA-256 + usuario joif-singbox)...${plain}"
+bash "${JOIF_LAB_DIR}/modules/singbox/installer.sh" || exit 1
+
+echo -e "\n${blue}[4/5] Configurando modo de servidor y reglas SSRF/egress...${plain}"
+# shellcheck source=core/utils.sh
+source "${JOIF_LAB_DIR}/core/utils.sh"
+# shellcheck source=modules/singbox/config_manager.sh
+source "${JOIF_LAB_DIR}/modules/singbox/config_manager.sh"
+
+EXISTING_MODE=$(get_lab_env_val "LAB_MODE" "")
+if [ -n "$REQ_MODE" ]; then
+    CHOSEN_MODE="$REQ_MODE"
+elif [ -n "$EXISTING_MODE" ]; then
+    CHOSEN_MODE="$EXISTING_MODE"
+else
+    CHOSEN_MODE=$(detect_default_mode "")
+fi
+
+if [ -z "$REQ_MODE" ] && [ -z "$EXISTING_MODE" ] && [ "$AUTO_YES" != "1" ] && [ -t 0 ]; then
+    echo -e "  ${white}Modo sugerido detectado:${plain} ${cyan}${CHOSEN_MODE}${plain}"
+    echo -e "  ${gray}(direct = escucha en :80/:443 | coexist = escucha en 127.0.0.1:10001 tras proxy.js)${plain}"
+    read -r -p "$(echo -e "  ${yellow}Modo a configurar [direct/coexist] (${CHOSEN_MODE}): ${plain}")" mode_in
+    if [ "$mode_in" = "direct" ] || [ "$mode_in" = "coexist" ]; then
+        CHOSEN_MODE="$mode_in"
+    fi
+fi
+
+ensure_secrets_and_defaults "$CHOSEN_MODE"
+apply_singbox_config 0 || {
+    echo -e "${red}✖ No se pudo aplicar la configuración inicial de sing-box.${plain}" >&2
+    exit 1
+}
+
+echo -e "\n${blue}[5/5] Exportando perfiles de cliente iniciales (sin tocar sysctl global)...${plain}"
+export_all_client_profiles || true
+
+echo -e "\n${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
+echo -e "  ${green}✅ JOIF LAB VPS INSTALADO Y OPERATIVO${plain}"
+echo -e "${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
+echo -e "  ${gray}sing-box   :${plain} ${green}v${SINGBOX_VERSION}${plain} (usuario ${white}${SINGBOX_USER}${plain})"
+echo -e "  ${gray}Modo       :${plain} ${cyan}$(get_lab_env_val "LAB_MODE" "direct")${plain}"
+echo -e "  ${gray}sysctl/BBR :${plain} ${yellow}Baseline intacto${plain} (usa ${white}joif-lab-bbr${plain} para toggle A/B)"
+echo -e "  ${gray}Exports    :${plain} ${white}${SINGBOX_EXPORT_DIR}/${plain}"
+echo -e "  ${gray}Consola    :${plain} Escribe ${green}joif-lab${plain} para abrir el panel interactivo"
+echo -e "${cyan}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${plain}"
